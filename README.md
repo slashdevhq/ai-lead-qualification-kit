@@ -138,7 +138,7 @@ The kit sorts each lead into one of three groups:
 - **Possible opt-out:** the wording is unclear, such as "Do you support an unsubscribe link?", or the person turns down one channel but still wants to talk, as in "Do not text. Email is best." The report lists these for a person to check. They never count as a rejection.
 - **None recognized:** this doesn't mean there are none.
 
-**How much does it miss? Nearly half.** We wrote 30 requests in English, Spanish, French and German that the patterns weren't built on, and 15 normal buyer messages. Of the 30 requests, it recognized 11, marked 5 as possible and **missed 14**, including "Go away" and "Cease all communication with our company". None of the 15 buyers was called an opt-out, and 2 were marked possible. We wrote both sets ourselves, so expect different numbers on yours.
+**How much does it miss? Nearly half.** We wrote 30 requests in English, Spanish, French and German that the patterns weren't built on, and 15 normal buyer messages. Of the 30 requests, it recognized 11, marked 5 as possible and **missed 14**, including "Go away" and "Cease all communication with our company". None of the 15 buyers was called an opt-out, and 2 were marked possible. It can also mistake a real buyer for an opt-out. If someone turns down calls or a newsletter but still wants to buy, the check only notices some English phrases, and none in other languages. We wrote both sets ourselves, so expect different numbers on yours.
 
 Other things to know:
 
