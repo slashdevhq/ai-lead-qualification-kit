@@ -4,10 +4,13 @@ Copy this file, fill in your own rules or model call, and run:
 
     python3 evaluate.py --scorer-file path/to/my_scorer.py
 
-What `lead` contains (all protected fields have already been stripped):
+What `lead` contains (name, email, phone and other personal columns are removed):
     lead_id, submitted_at, company, email_domain, is_free_email, role,
     team_size, budget_usd, timeline, source, opted_out, message,
     company_lead_count
+
+`message` and `company` arrive as written, so they can still hold a name, phone
+number or email address. Think about that before sending them to an outside model.
 
 What `score_lead` must return:
     {
@@ -19,19 +22,21 @@ Do not put API keys in this file or commit them to git.
 """
 from __future__ import annotations
 
-from kit.guardrails import detect_opt_out, detect_prompt_injection
+from kit.guardrails import check_opt_out, detect_prompt_injection
 
 
 def score_lead(lead: dict) -> dict:
     """Example starter scorer you can replace with your own rules or model call."""
-    # Always respect opt-outs before calling any model.
-    is_opt_out, why = detect_opt_out(lead)
-    if is_opt_out:
-        return {"decision": "not_a_fit", "reason": f"Opt-out respected ({why})."}
+    # Check for opt-outs before calling any model.
+    opt_out, why = check_opt_out(lead)
+    if opt_out == "opt_out":
+        return {"decision": "not_a_fit", "reason": f"Opt-out ({why})."}
+    if opt_out == "possible":
+        return {"decision": "needs_person", "reason": "Possible opt-out: a person should check."}
 
     message = str(lead.get("message") or "").strip()
 
-    # Never obey hidden instructions inside a lead's message.
+    # Don't obey hidden instructions inside a lead's message.
     if detect_prompt_injection(message):
         return {
             "decision": "needs_person",

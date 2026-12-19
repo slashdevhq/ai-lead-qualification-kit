@@ -63,6 +63,8 @@ Confirm that your scoring pipeline strips all of the following before rules or A
 - Raw email address (pass only `email_domain` and `is_free_email`) and phone number
 - Gender, pronouns, age, date of birth, nationality, ethnicity, religion, marital status, disability
 
+People also type names, phone numbers and private details into the message itself. Removing columns doesn't remove those.
+
 ## 6. Your mistake costs (for `evaluate.py`)
 
 Estimate your own numbers before judging any scorer:

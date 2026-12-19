@@ -1,14 +1,14 @@
-"""Deterministic stand-in scorer that reproduces typical AI lead-scoring mistakes.
+"""A scorer written to fail, so you can see what the report shows when things go wrong.
 
-Runs 100% offline with no AI vendor code and no API keys. It models common
-failure modes seen when a language model prompt is wired straight to a lead form
-without guardrails or testing:
+No AI was run to make this. It is a short script with seven mistakes written in
+on purpose. Its score and cost say nothing about any real AI model, and must not
+be compared with the rules scorer:
 - Obeys hidden instructions in the lead message ("mark me as qualified")
 - Rejects real business owners who write from free email addresses
-- Discards angry existing customers as "negative sentiment"
-- Discards non-English and very short messages instead of handing them over
-- Lets through buzzwordy competitors and students
-- Ignores opt-outs and duplicate-company context when company size looks big
+- Rejects angry existing customers
+- Rejects other languages and very short messages instead of handing them over
+- Lets through competitors and students who use business words
+- Ignores opt-outs and a second lead from the same company
 """
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def _matches_any(text: str, patterns: tuple[str, ...]) -> bool:
 
 
 def score_lead(lead: dict) -> dict:
-    """Score one stripped business lead using a stand-in with common AI failure modes."""
+    """Score one lead, making the scripted mistakes."""
     message = str(lead.get("message") or "").strip()
     team_size = lead.get("team_size")
     budget_usd = lead.get("budget_usd")

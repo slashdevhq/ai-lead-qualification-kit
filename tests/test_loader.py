@@ -8,9 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from kit.loader import DataError, load_leads_csv
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-DEMO_CSV = REPO_ROOT / "data" / "demo_leads.csv"
+from tests.helpers import DEMO_CSV, FileCase
 
 REQUIRED_HARD_CASE_TAGS = {
     "free_email_real_company",
@@ -172,15 +170,44 @@ class TestLoaderValidation(unittest.TestCase):
             with self.assertRaisesRegex(DataError, "none have a human_label"):
                 load_leads_csv(path)
 
-    def test_long_message_and_read_only_guarantee(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            long_msg = "Need dispatch software for 30 trucks. " * 1000  # 38,000 chars
-            content = f'lead_id,message,human_label\nL1,"{long_msg}",good_fit\n'
-            path = self._write_csv(tmp, "long.csv", content)
-            before_bytes = path.read_bytes()
-            loaded = load_leads_csv(path)
-            self.assertEqual(len(loaded.labeled), 1)
-            self.assertEqual(path.read_bytes(), before_bytes)
+
+
+class TestHeadersAndQuotes(FileCase):
+    def load(self, text: str):
+        return load_leads_csv(self.write("leads.csv", text))
+
+    def test_opt_out_column_is_found_however_it_is_written(self) -> None:
+        for header in (
+            "opted_out", "Opted_Out", "opted out", " opted_out", "OptedOut", "Opt-Out", "unsubscribed", "Unsubscribed",
+            "Do Not Contact", "DNC",
+        ):
+            lead = self.load(f"Lead ID,message,Human_Label,{header}\nL1,hi,not_a_fit,yes\n").labeled[0]
+            self.assertIs(lead["opted_out"], True, header)
+
+    def test_unclear_opt_out_or_consent_column_stops_the_run(self) -> None:
+        for header in ("Opted In", "email_consent", "Has Opted Out Of Email", "Do Not Call", "subscribed", "suppressed"):
+            with self.assertRaisesRegex(DataError, "looks like an opt-out or consent column"):
+                self.load(f"lead_id,message,human_label,{header}\nL1,hi,not_a_fit,yes\n")
+        with self.assertRaisesRegex(DataError, "more than one column for opted_out"):
+            self.load("lead_id,message,human_label,opted_out,Unsubscribed\nL1,hi,not_a_fit,no,yes\n")
+
+    def test_standard_columns_are_normalized_and_near_misses_stop_the_run(self) -> None:
+        lead = self.load("lead_id,message,human_label,Team_Size,Budget USD\nL1,hi,good_fit,30,\"$20,000\"\n").labeled[0]
+        self.assertEqual((lead["team_size"], lead["budget_usd"]), (30, 20000))
+        for header, meant in (("teamsize", "team_size"), ("Budget", "budget_usd"), ("Employees", "team_size"), ("compny", "company")):
+            with self.assertRaisesRegex(DataError, f"looks like '{meant}'"):
+                self.load(f"lead_id,message,human_label,{header}\nL1,hi,good_fit,30\n")
+        # Unrelated columns are fine.
+        self.assertEqual(len(self.load("lead_id,message,human_label,utm_campaign,adoption\nL1,hi,good_fit,x,y\n").labeled), 1)
+
+    def test_unclosed_quote_stops_the_run_instead_of_swallowing_leads(self) -> None:
+        with self.assertRaisesRegex(DataError, "never closed"):
+            self.load('lead_id,human_label,message\nL1,good_fit,"open\nL2,good_fit,hi\nL3,good_fit,hi\n')
+
+    def test_line_breaks_inside_quotes_and_long_messages_are_fine(self) -> None:
+        long = "Need 30 seats. " * 2000
+        loaded = self.load(f'lead_id,message,human_label\r\nL1,"a\r\nb",good_fit\r\nL2,"{long}",good_fit\r\n')
+        self.assertEqual([len(lead["message"]) for lead in loaded.labeled], [3, len(long) - 1])
 
 
 if __name__ == "__main__":

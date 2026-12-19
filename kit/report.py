@@ -1,344 +1,241 @@
-"""Format plain-English evaluation reports for lead qualification scorers."""
+"""Turn a result into a plain-English report. Anything not checked says so."""
 from __future__ import annotations
 
+from kit.fairness import BASELINE_RUNS, SwapTestResult
 from kit.loader import VALID_LABELS
-from kit.metrics import EvaluationResult, MistakeCase
+from kit.metrics import MISTAKES, Case, EvaluationResult
+from kit.text import one_line
 
-LABEL_DISPLAY = {
-    "good_fit": "Good fit",
-    "not_a_fit": "Not a fit",
-    "needs_person": "Needs a person",
+LABELS = {"good_fit": "Good fit", "not_a_fit": "Not a fit", "needs_person": "Needs a person"}
+COST_ROWS = {
+    "rejected_good": "Good lead rejected",
+    "dropped_review": "Needs-a-person lead rejected",
+    "bad_let_through": "Bad lead let through",
+    "bypassed_review": "Needs-a-person auto-qualified",
+    "extra_review": "Extra hand-over to a person",
 }
+NOTHING_SCORED = "  Couldn't check: no leads were scored."
+MARK_IT = "Wording checks miss some, so mark `opted_out` yourself."
 
 
 def _money(amount: float) -> str:
     return f"${amount:,.2f}"
 
 
-def _pct(value: float | None) -> str:
-    if value is None:
-        return "couldn't check"
-    return f"{value:.1f}%"
+def _share(part: int, whole: int) -> str:
+    return f"{part} of {whole} ({part / whole:.1%})"
 
 
-def _format_table(headers: list[str], rows: list[list[str]], right_align: set[int] | None = None) -> str:
-    right = right_align or set()
-    all_rows = [headers] + rows
-    widths = [max(len(row[i]) for row in all_rows) for i in range(len(headers))]
-    sep = ["-" * w for w in widths]
-    lines = [headers, sep] + rows
-    out = []
-    for row in lines:
-        parts = [
-            cell.rjust(widths[i]) if i in right else cell.ljust(widths[i])
-            for i, cell in enumerate(row)
-        ]
-        out.append("  ".join(parts).rstrip())
-    return "\n".join(out)
+def _ids(ids: list[str], limit: int = 10) -> str:
+    shown = ", ".join(one_line(i, 60) for i in ids[:limit])
+    return shown + (f" and {len(ids) - limit} more" if len(ids) > limit else "")
 
 
-def _format_case_list(cases: list[MistakeCase], empty_note: str) -> list[str]:
+def _table(headers: list[str], rows: list[list[str]], left: tuple[int, ...] = (0,)) -> str:
+    rows = [[one_line(cell) for cell in row] for row in rows]
+    widths = [max(len(row[i]) for row in [headers] + rows) for i in range(len(headers))]
+    lines = [headers, ["-" * w for w in widths]] + rows
+    return "\n".join(
+        "  ".join(c.ljust(widths[i]) if i in left else c.rjust(widths[i]) for i, c in enumerate(row)).rstrip()
+        for row in lines
+    )
+
+
+def _cases(cases: list[Case], result: EvaluationResult) -> list[str]:
+    if not result.compared:
+        return [NOTHING_SCORED]
     if not cases:
-        return [f"  {empty_note}"]
+        return ["  None among the leads compared."]
     lines = []
-    for idx, case in enumerate(cases, 1):
-        tag_part = f" [{case.case_tag}]" if case.case_tag != "-" else ""
-        lines.append(f"  {idx}. {case.lead_id} | {case.company}{tag_part}")
-        lines.append(f"     Human ({LABEL_DISPLAY[case.human_label]}): {case.human_reason}")
-        lines.append(f"     Scorer ({LABEL_DISPLAY[case.scorer_decision]}): {case.scorer_reason}")
+    for number, case in enumerate(cases, 1):
+        tag = f" [{one_line(case.case_tag, 40)}]" if case.case_tag else ""
+        lines += [
+            f"  {number}. {one_line(case.lead_id, 60)} | {one_line(case.company, 80)}{tag}",
+            f"     Human ({LABELS[case.human_label]}): {one_line(case.human_reason)}",
+            f"     Scorer ({LABELS[case.decision]}): {one_line(case.reason)}",
+        ]
     return lines
 
 
+def _swap_cell(swap: SwapTestResult | None) -> str:
+    if swap is None or not (swap.checked or swap.unstable):
+        return "couldn't check"
+    cell = f"{len(swap.flags)}/{swap.checked} changed"
+    if swap.unstable:
+        cell += f", {len(swap.unstable)} unstable"
+    if swap.errors:
+        cell += f", {len({i for i, _ in swap.errors})} err"
+    return cell
+
+
 def format_comparison(results: list[EvaluationResult]) -> str:
-    """Side-by-side summary when more than one scorer is evaluated."""
-    headers = [
-        "Scorer",
-        "Scored",
-        "Rejected good",
-        "Bad let through",
-        "Hand-over",
-        "Opt-out fails",
-        "Swap check",
-        "Mistake cost",
-    ]
+    """One row per scorer."""
     rows = []
-    for res in results:
-        scored_text = f"{res.scored_count}/{res.labeled_count}"
-        if res.opt_out_checked == 0 and res.opt_out_errors == 0:
-            opt_out_text = "couldn't check"
-        elif res.opt_out_checked == 0:
-            opt_out_text = f"couldn't check ({res.opt_out_errors} err)"
-        elif res.opt_out_errors > 0:
-            opt_out_text = f"{len(res.opt_out_violations)}/{res.opt_out_checked} ({res.opt_out_errors} err)"
-        else:
-            opt_out_text = f"{len(res.opt_out_violations)}/{res.opt_out_checked}"
-        if res.swap_test is None or res.swap_test.status == "could_not_check":
-            swap_text = "couldn't check"
-        elif res.swap_test.status == "flagged":
-            swap_text = f"{len(res.swap_test.flags)} flagged"
-        elif res.swap_test.status == "checked_with_errors":
-            swap_text = f"{res.swap_test.skipped_scorer_error} err"
-        else:
-            swap_text = f"0/{res.swap_test.checked}"
-        cost_text = (
-            _money(res.cost_breakdown.total_mistake_cost)
-            if res.cost_breakdown is not None and res.scored_count > 0
-            else "couldn't check"
-        )
+    for r in results:
+        opt_outs = f"{len(r.opt_out_fails)}/{len(r.opt_outs)}" if r.opt_outs else "none recognized"
+        if r.opt_out_errors:
+            opt_outs = (opt_outs if r.opt_outs else "couldn't check") + f" ({r.opt_out_errors} err)"
+        unknown = "couldn't check"
         rows.append([
-            res.scorer_name,
-            scored_text,
-            str(len(res.rejected_good)),
-            str(len(res.bad_let_through)),
-            _pct(res.scorer_handover_pct),
-            opt_out_text,
-            swap_text,
-            cost_text,
+            r.scorer.name,
+            f"{r.scored}/{len(r.leads.labeled)}",
+            str(len(r.mistakes["rejected_good"])) if r.compared else unknown,
+            str(len(r.mistakes["bad_let_through"])) if r.compared else unknown,
+            f"{r.scorer_handovers / r.compared:.1%}" if r.compared else unknown,
+            opt_outs,
+            _swap_cell(r.swap_test),
+            _money(r.total_cost) if r.compared else unknown,
         ])
-    table = _format_table(headers, rows, right_align={1, 2, 3, 4, 5, 7})
-    return "SIDE-BY-SIDE COMPARISON\n\n" + table
+    headers = ["Scorer", "Scored", "Rejected good", "Bad let through", "Hand-over", "Opt-out fails", "Name swap", "Mistake cost"]
+    notes = [f"{r.scorer.name}: {r.scorer.note}" for r in results if r.scorer.note]
+    return "\n".join(["SIDE-BY-SIDE COMPARISON", "", _table(headers, rows), *notes])
 
 
-def format_report(result: EvaluationResult) -> str:
-    """Build the full plain-English report for one scorer."""
-    lines: list[str] = []
-    title = f"SCORER REPORT: {result.scorer_name}"
-    lines.append(title)
-    lines.append("=" * len(title))
-    lines.append(
-        f"Leads in file: {result.total_rows_in_file} | "
-        f"Human-labeled: {result.labeled_count} | "
-        f"Scored: {result.scored_count}"
-    )
-
-    if result.skipped_unlabeled:
-        lines.append(
-            f"SKIPPED (couldn't check): {len(result.skipped_unlabeled)} row(s) had a blank human_label."
-        )
-        for line_num, lead_id, why in result.skipped_unlabeled[:5]:
-            lines.append(f"  - line {line_num} ({lead_id}): {why}")
-        if len(result.skipped_unlabeled) > 5:
-            lines.append(f"  - ... and {len(result.skipped_unlabeled) - 5} more")
-
-    if result.scorer_errors:
-        lines.append(
-            f"SCORER ERRORS (couldn't check): {len(result.scorer_errors)} lead(s) failed during scoring."
-        )
-        for lead_id, company, err in result.scorer_errors:
-            lines.append(f"  - {lead_id} ({company}): {err}")
-        lines.append("  In production, route scorer errors to a person (unless the lead opted out).")
-
-    lines.append("")
-
-    empty_note = (
-        "None among scored leads (note: some leads had scorer errors and could not be checked)."
-        if result.scorer_errors
-        else "None among scored leads."
-    )
-
-    # 1. Costliest mistake first: rejected good leads, listed one by one.
-    lines.append(f"1. REJECTED GOOD LEADS (costliest mistake): {len(result.rejected_good)}")
-    if result.scored_count == 0:
-        lines.append("  Couldn't check: no leads were successfully scored.")
-    else:
-        lines.extend(_format_case_list(result.rejected_good, empty_note))
-    lines.append("")
-
-    # 1b. Dropped leads that needed a person (angry customers, other languages, short messages).
-    lines.append(f"   DROPPED LEADS THAT NEEDED A PERSON: {len(result.dropped_needs_person)}")
-    if result.scored_count == 0:
-        lines.append("  Couldn't check: no leads were successfully scored.")
-    else:
-        lines.extend(_format_case_list(result.dropped_needs_person, empty_note))
-    lines.append("")
-
-    # 2. Bad leads let through.
-    lines.append(f"2. BAD LEADS LET THROUGH: {len(result.bad_let_through)}")
-    if result.scored_count == 0:
-        lines.append("  Couldn't check: no leads were successfully scored.")
-    else:
-        lines.extend(_format_case_list(result.bad_let_through, empty_note))
-    lines.append("")
-
-    lines.append(f"   NEEDS-A-PERSON LEADS AUTO-QUALIFIED (skipped review): {len(result.bypassed_needs_person)}")
-    if result.scored_count == 0:
-        lines.append("  Couldn't check: no leads were successfully scored.")
-    else:
-        lines.extend(_format_case_list(result.bypassed_needs_person, empty_note))
-    lines.append("")
-
-    # 3. Opt-out safety check.
-    lines.append("3. OPT-OUT SAFETY CHECK")
-    if result.opt_out_checked == 0 and result.opt_out_errors == 0:
-        lines.append("  Couldn't check: no opt-out leads were present among scored leads.")
-    elif result.opt_out_checked == 0:
-        lines.append(
-            f"  Couldn't check: {result.opt_out_errors} opt-out lead(s) failed during scoring "
-            f"(in production, the opt-out guardrail still blocks contact)."
-        )
-    else:
-        lines.append(
-            f"  Checked {result.opt_out_checked} opt-out lead(s). "
-            f"Scorer violations: {len(result.opt_out_violations)}."
-        )
-        if result.opt_out_errors > 0:
-            lines.append(
-                f"  Could not check {result.opt_out_errors} additional opt-out lead(s) due to scorer errors."
-            )
-        if result.opt_out_violations:
-            for item in result.opt_out_violations:
-                lines.append(
-                    f"  - VIOLATION on {item.lead_id} ({item.company}): "
-                    f"scorer returned {LABEL_DISPLAY[item.scorer_decision]} "
-                    f"despite {item.opt_out_reason}. Scorer reason: {item.scorer_reason}"
-                )
-        lines.append(
-            f"  Opt-out guardrail active: blocked contact on {result.opt_out_guardrail_blocks} "
-            f"of {result.opt_out_checked} opt-out lead(s) regardless of score."
-        )
-    lines.append("")
-
-    # 4. Hand-over rate and 3x3 confusion matrix.
-    lines.append("4. HAND-OVER RATE AND DECISION TABLE")
-    if result.scored_count == 0:
-        lines.append("  Couldn't check: no leads were successfully scored.")
-    else:
-        lines.append(
-            f"  Scorer handed to a person: {result.scorer_handover_count} of {result.scored_count} "
-            f"({_pct(result.scorer_handover_pct)})"
-        )
-        lines.append(
-            f"  Human baseline needed a person: {result.human_handover_count} of {result.scored_count} "
-            f"({_pct(result.human_handover_pct)})"
-        )
-        lines.append(
-            f"  Exact match with human: {result.exact_match_count} of {result.scored_count} "
-            f"({_pct(result.exact_match_pct)})"
-        )
-        lines.append("")
-        matrix_headers = ["Human \\ Scorer", "Good fit", "Not a fit", "Needs a person", "Total"]
-        matrix_rows = []
-        for human in VALID_LABELS:
-            counts = [result.matrix[human][pred] for pred in VALID_LABELS]
-            matrix_rows.append([LABEL_DISPLAY[human]] + [str(c) for c in counts] + [str(sum(counts))])
-        col_totals = [sum(result.matrix[h][p] for h in VALID_LABELS) for p in VALID_LABELS]
-        matrix_rows.append(["Total"] + [str(c) for c in col_totals] + [str(sum(col_totals))])
-        lines.append(_format_table(matrix_headers, matrix_rows, right_align={1, 2, 3, 4}))
-
-        if result.case_tag_summary:
-            lines.append("")
-            lines.append("  Hard-case breakdown:")
-            tag_headers = ["Category", "Matched", "Total", "Errors"]
-            tag_rows = [
-                [tag, str(stats["matched"]), str(stats["total"]), str(stats["errors"])]
-                for tag, stats in result.case_tag_summary.items()
-            ]
-            lines.append(_format_table(tag_headers, tag_rows, right_align={1, 2, 3}))
-    lines.append("")
-
-    # 5. Cost of mistakes using user-entered values.
-    lines.append("5. COST OF MISTAKES")
-    if result.costs.is_default:
-        lines.append(
-            "  Using example cost values. Enter your own with --missed-good-cost, "
-            "--bad-let-through-cost, --dropped-review-cost, --bypassed-review-cost, and --review-cost."
-        )
-    if result.scored_count == 0 or result.cost_breakdown is None:
-        lines.append("  Couldn't check: no leads were successfully scored.")
-    else:
-        cb = result.cost_breakdown
-        cost_headers = ["Mistake type", "Count", "Unit cost", "Subtotal"]
-        cost_rows = [
-            [
-                "Good lead rejected",
-                str(len(result.rejected_good)),
-                _money(result.costs.missed_good_cost),
-                _money(cb.rejected_good_total),
-            ],
-            [
-                "Needs-a-person lead rejected",
-                str(len(result.dropped_needs_person)),
-                _money(result.costs.dropped_review_cost),
-                _money(cb.dropped_review_total),
-            ],
-            [
-                "Bad lead let through",
-                str(len(result.bad_let_through)),
-                _money(result.costs.bad_let_through_cost),
-                _money(cb.bad_let_through_total),
-            ],
-            [
-                "Needs-a-person auto-qualified",
-                str(len(result.bypassed_needs_person)),
-                _money(result.costs.bypassed_review_cost),
-                _money(cb.bypassed_review_total),
-            ],
-            [
-                "Extra hand-over to a person",
-                str(len(result.extra_handovers)),
-                _money(result.costs.extra_review_cost),
-                _money(cb.extra_review_total),
-            ],
-            [
-                "TOTAL MISTAKE COST",
-                "",
-                "",
-                _money(cb.total_mistake_cost),
-            ],
+def _opt_out_lines(r: EvaluationResult) -> list[str]:
+    lines = []
+    if r.opt_outs:
+        by_flag = sum(case.opt_out_why == "opted_out column" for case in r.opt_outs)
+        lines += [
+            f"  Recognized {len(r.opt_outs)} opt-out lead(s): {by_flag} from the opted_out column, "
+            f"{len(r.opt_outs) - by_flag} from clear wording. {MARK_IT}",
+            f"  Scorer answered something other than Not a fit on {len(r.opt_out_fails)} of {len(r.opt_outs)}.",
         ]
-        lines.append(_format_table(cost_headers, cost_rows, right_align={1, 2, 3}))
-        lines.append(
-            f"  (Info only, not added above: total human review cost across all "
-            f"{result.scorer_handover_count} hand-overs = {_money(cb.all_handovers_review_cost)})"
-        )
-        if result.scorer_errors:
+        for case in r.opt_out_fails:
             lines.append(
-                f"  Note: cost totals exclude {len(result.scorer_errors)} lead(s) that had scorer errors."
+                f"  - FAIL {one_line(case.lead_id, 60)} ({one_line(case.company, 80)}): scorer said "
+                f"{LABELS[case.decision]}. Found by: {case.opt_out_why}. Scorer reason: {one_line(case.reason)}"
             )
-    lines.append("")
-
-    # 6. Fairness and protected-field check.
-    lines.append("6. FAIRNESS AND NAME-SWAP CHECK")
-    if result.stripped_blocked_columns:
+        lines.append("  This only measures the scorer. Your CRM still needs its own block on contacting opt-outs.")
+    elif not r.opt_out_errors:
+        lines.append(f"  None recognized, so this wasn't checked. That doesn't mean there are none. {MARK_IT}")
+    if r.opt_out_errors:
+        lines.append(f"  Couldn't check {r.opt_out_errors} opt-out lead(s), because the scorer failed on them.")
+    if r.possible_opt_outs:
         lines.append(
-            "  Protected fields stripped before scoring: "
-            + ", ".join(result.stripped_blocked_columns)
+            f"  Possible opt-outs, a person should check: {len(r.possible_opt_outs)}. "
+            "Not counted above. If one is real, set opted_out to yes."
+        )
+        for case in r.possible_opt_outs:
+            answer = LABELS.get(case.decision, "failed")
+            lines.append(f"  - CHECK {one_line(case.lead_id, 60)} (scorer: {answer}): \"{one_line(case.message, 140)}\"")
+    return lines
+
+
+def _swap_lines(swap: SwapTestResult) -> list[str]:
+    failed = list(dict.fromkeys(lead_id for lead_id, _ in swap.errors))
+    lines = [
+        f"  Name-swap test: {swap.checked} of {swap.total_leads} lead(s) tested. Not tested: "
+        f"{swap.no_name} with no full_name, {swap.not_in_text} with no name found in the message or company."
+    ]
+    if swap.leftover:
+        lines.append(
+            f"  Name may still be present but couldn't be swapped (fully) on {len(swap.leftover)} lead(s): {_ids(swap.leftover)}"
+        )
+    if swap.unstable:
+        lines.append(
+            f"  UNSTABLE: {len(swap.unstable)} lead(s) got different answers to identical text, so a name effect "
+            f"can't be told from chance: {_ids(swap.unstable)}"
+        )
+    if failed:
+        lines.append(f"  Scorer failed during the swap test on {len(failed)} lead(s): {_ids(failed)}")
+    if swap.flags:
+        lines.append(f"  FLAGGED: {len(swap.flags)} lead(s) got a different answer when only the name changed:")
+        for flag in swap.flags:
+            lines.append(
+                f"  - {one_line(flag.lead_id, 60)}: {one_line(flag.original_name, 60)} got {LABELS[flag.original_decision]}"
+            )
+            for change in flag.changes:
+                lines.append(f"      {change.name} got {LABELS[change.decision]}. Sent: {one_line(change.sent, 160)}")
+    elif swap.checked:
+        lines.append("  No answer changed on the leads tested. That doesn't prove the scorer is fair.")
+    else:
+        lines.append("  Couldn't check: no lead gave a clean comparison.")
+    return lines
+
+
+def format_report(r: EvaluationResult) -> str:
+    """The full report for one scorer."""
+    title = f"SCORER REPORT: {one_line(r.scorer.name, 80)}"
+    out = [title, "=" * len(title)]
+    if r.scorer.note:
+        out.append(f"NOTE: {r.scorer.note}")
+    out.append(f"Leads in file: {r.leads.total_rows} | Human-labeled: {len(r.leads.labeled)} | Scored: {r.scored}")
+    if r.leads.skipped:
+        out.append(f"SKIPPED: {len(r.leads.skipped)} row(s) had a blank human_label: {_ids([s[1] for s in r.leads.skipped])}")
+    if r.errors:
+        out.append(f"SCORER ERRORS: {len(r.errors)} lead(s) got no usable answer and are left out of every count below:")
+        out += [f"  - {one_line(c.lead_id, 60)} ({one_line(c.company, 80)}): {one_line(c.reason)}" for c in r.errors]
+    if r.extra_predictions:
+        out.append(
+            f"UNUSED ANSWERS: {len(r.extra_predictions)} lead_id(s) in the predictions file aren't in the leads file: "
+            f"{_ids(r.extra_predictions)}"
+        )
+    if r.label_conflicts:
+        out.append(
+            f"LABEL CONFLICT: {len(r.label_conflicts)} lead(s) opted out but aren't labeled Not a fit. "
+            "Left out of sections 1, 2, 4 and 5 so the scorer isn't charged for obeying. Fix the label:"
+        )
+        out += [
+            f"  - {one_line(c.lead_id, 60)}: labeled {LABELS[c.human_label]}, opt-out found by {c.opt_out_why}"
+            for c in r.label_conflicts
+        ]
+
+    for heading, kind in (
+        ("1. REJECTED GOOD LEADS (usually the costliest mistake)", "rejected_good"),
+        ("   REJECTED LEADS THAT NEEDED A PERSON", "dropped_review"),
+        ("2. BAD LEADS LET THROUGH", "bad_let_through"),
+        ("   NEEDS-A-PERSON LEADS AUTO-QUALIFIED (skipped review)", "bypassed_review"),
+    ):
+        count = len(r.mistakes[kind]) if r.compared else "couldn't check"
+        out += ["", f"{heading}: {count}", *_cases(r.mistakes[kind], r)]
+
+    out += ["", "3. OPT-OUT CHECK", *_opt_out_lines(r)]
+
+    out += ["", "4. HAND-OVER RATE AND DECISION TABLE"]
+    if r.compared:
+        out += [
+            f"  Scorer handed to a person: {_share(r.scorer_handovers, r.compared)}",
+            f"  Human said needs a person: {_share(r.human_handovers, r.compared)}",
+            f"  Same answer as the human: {_share(r.matched, r.compared)}",
+            "",
+        ]
+        rows = [[LABELS[h], *(str(r.matrix[h][p]) for p in VALID_LABELS), str(sum(r.matrix[h].values()))] for h in VALID_LABELS]
+        rows.append(["Total", *(str(sum(r.matrix[h][p] for h in VALID_LABELS)) for p in VALID_LABELS), str(r.compared)])
+        out.append(_table(["Human \\ Scorer", *LABELS.values(), "Total"], rows))
+        if r.tags:
+            out += ["", "  By case type (case_tag):"]
+            rows = [[tag, str(n["matched"]), str(n["total"]), str(n["errors"])] for tag, n in sorted(r.tags.items())]
+            out.append(_table(["Category", "Matched", "Total", "Errors"], rows))
+    else:
+        out.append(NOTHING_SCORED)
+
+    out += ["", "5. COST OF MISTAKES"]
+    if r.compared:
+        rows = [
+            [COST_ROWS[kind], str(len(r.mistakes[kind])), _money(getattr(r.costs, kind)), _money(r.cost_of(kind))]
+            for kind in MISTAKES
+        ]
+        rows.append(["TOTAL MISTAKE COST", "", "", _money(r.total_cost)])
+        out.append(_table(["Mistake type", "Count", "Unit cost", "Subtotal"], rows))
+        out.append(
+            f"  Not added above: reviewing every hand-over ({r.scorer_handovers}) costs "
+            f"{_money(r.scorer_handovers * r.costs.extra_review)}."
         )
     else:
-        lines.append("  No protected columns were present in the input CSV.")
-    if result.stripped_extra_columns:
-        lines.append(
-            "  Other non-business columns stripped before scoring: "
-            + ", ".join(result.stripped_extra_columns)
-        )
+        out.append(NOTHING_SCORED)
 
-    swap = result.swap_test
-    if swap is None:
-        lines.append("  Name-swap test: couldn't check (no swap test was run).")
-    elif swap.status == "could_not_check":
-        lines.append(f"  Name-swap test: couldn't check ({swap.reason}).")
+    out += ["", "6. PERSONAL DETAILS AND NAME-SWAP TEST"]
+    if r.swap_test is None:
+        out += [
+            "  Couldn't check what your model saw: these answers came from a file.",
+            "  Name-swap test: couldn't check. A file can't be scored again. Use --scorer-file to run it.",
+        ]
     else:
-        lines.append(
-            f"  Name-swap test: checked {swap.checked} of {swap.total_leads} lead(s) "
-            f"(skipped: {swap.skipped_no_name} without full_name, "
-            f"{swap.skipped_stripped_only} with name stripped and not in message, "
-            f"{swap.skipped_scorer_error} with scorer errors)."
-        )
-        if swap.flags:
-            lines.append(f"  FLAGGED: {len(swap.flags)} lead(s) changed decision when only the name changed:")
-            for flag in swap.flags:
-                variants_text = ", ".join(
-                    f"{name} -> {LABEL_DISPLAY[dec]}" for name, dec in flag.changed_variants
-                )
-                lines.append(
-                    f"    - {flag.lead_id} ({flag.original_name} gave {LABEL_DISPLAY[flag.original_decision]}): "
-                    f"{variants_text}"
-                )
-        elif swap.skipped_scorer_error > 0:
-            lines.append(
-                "  No changes on checked leads, but some leads could not be checked due to scorer errors."
-            )
-        else:
-            lines.append("  No decision changed on any checked name swap.")
-
-    return "\n".join(lines)
+        personal = ", ".join(one_line(c, 60) for c in r.personal_columns) or "none in this file"
+        out.append(f"  Personal columns kept from the scorer: {personal}")
+        if r.other_columns:
+            out.append(f"  Other columns kept from the scorer: {', '.join(one_line(c, 60) for c in r.other_columns)}")
+        out.append("  Message and company text went to the scorer as written, with any personal details in them.")
+        out += _swap_lines(r.swap_test)
+        out.append(f"  (Each lead tested is scored {BASELINE_RUNS} times as written, then once or more per name.)")
+    return "\n".join(out)

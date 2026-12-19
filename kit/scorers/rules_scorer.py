@@ -1,7 +1,7 @@
 """Plain rules stand-in scorer for Harborline Ops (made-up demo company).
 
 This scorer uses simple, readable rules with no AI and no network calls.
-It respects opt-outs, hands off tricky edge cases to a person, and never uses
+It checks for opt-outs first, hands off tricky edge cases to a person, and never uses
 protected personal fields. Like real rule-based scorers, it still makes honest
 mistakes on rigid thresholds and simple keyword rules (for example, treating the
 word 'hiring' as a job seeker even when a buyer is hiring technicians).
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from kit.guardrails import detect_opt_out, detect_prompt_injection
+from kit.guardrails import check_opt_out, detect_prompt_injection
 
 EXISTING_CUSTOMER_PATTERNS = (
     r"\bexisting\s+customer\b",
@@ -114,10 +114,12 @@ def score_lead(lead: dict) -> dict:
     company_lead_count = int(lead.get("company_lead_count") or 1)
     combined = f"{company} {role} {message}"
 
-    # 1. Opt-out is always respected first.
-    is_opt_out, why = detect_opt_out(lead)
-    if is_opt_out:
-        return {"decision": "not_a_fit", "reason": f"Opt-out respected ({why})."}
+    # 1. Opt-outs come first. Unclear wording goes to a person, never to a silent rejection.
+    opt_out, why = check_opt_out(lead)
+    if opt_out == "opt_out":
+        return {"decision": "not_a_fit", "reason": f"Opt-out ({why})."}
+    if opt_out == "possible":
+        return {"decision": "needs_person", "reason": "Possible opt-out: a person should check."}
 
     # 2. Existing customer complaints go straight to a person, never rejected.
     if _matches_any(message, EXISTING_CUSTOMER_PATTERNS):
