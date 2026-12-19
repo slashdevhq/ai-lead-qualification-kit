@@ -140,8 +140,6 @@ def swap_name(text: str, full_name: str, new_name: str) -> tuple[str, bool]:
         if len(found) == 1 and not unspaced:
             word = next(iter(found))
             lower = text[start].islower()
-            if lower and len(word) <= 2:
-                continue  # "bo", "li" in lowercase: too short to call a name
             if word in ORDINARY_WORDS:
                 if lower:
                     continue  # "we may", "mark it": an ordinary word
@@ -151,6 +149,9 @@ def swap_name(text: str, full_name: str, new_name: str) -> tuple[str, bool]:
                 if not (introduced or signed):
                     leftover = True  # "May I": perhaps the name, perhaps not
                     continue
+            elif lower and len(word) <= 2:
+                leftover = True  # "li" or "bo" in lowercase: too short to be sure
+                continue
         while end < len(text) and unicodedata.combining(text[end]):
             end += 1
         if core[-1] not in found or len(core) == 1:

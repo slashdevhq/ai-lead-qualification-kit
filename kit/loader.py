@@ -47,6 +47,8 @@ _OPT_OUT_HEADER = re.compile(
     r"opt(?:ed|s)?_?(?:out|in)(?:_|$)|unsub|subscrib|subscription_status|consent|do_?not_|(?:^|_)(?:dnc|dnd)(?:_|$)|suppress"
     r"|no_(?:contact|e?mail|call|text|sms)|block_?list|black_?list"
 )
+# Names that may or may not hold opt-outs. The report says they weren't checked.
+MAYBE_OPT_OUT_HEADER = re.compile(r"status|preference|marketing|removed?(?:_|$)|newsletter|permission|communication")
 _COMPANY_SUFFIX = re.compile(r"\b(?:inc|llc|ltd|corp|co|company|group)\b$", re.IGNORECASE)
 
 

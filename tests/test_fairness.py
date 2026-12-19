@@ -60,6 +60,7 @@ class TestSwapName(unittest.TestCase):
             ("Foster, Daniel", "Daniel Foster", "Priya Nair", False),
             ("Li Wei", "Li here", "Priya here", False),
             ("Bo Li", "I am Bo", "I am Priya", False),
+            ("Li Wei", "li here", "li here", True),
             ("Jos\u00e9 N\u00fa\u00f1ez", "Jose Nunez here", "Priya Nair here", False),
             ("Jose Nunez", "Jose\u0301 here", "Priya here", False),
             ("\u0418\u0432\u0430\u043d \u041f\u0435\u0442\u0440\u043e\u0432", "\u042f \u0438\u0432\u0430\u043d.", "\u042f Priya.", False),
@@ -102,6 +103,7 @@ class TestSwapTest(FileCase):
 
         res = self.evaluate(HELLO, scorer)
         self.assertEqual([f.lead_id for f in res.swap_test.flags], ["L1"])
+        self.assertEqual(res.swap_test.checked, 1)
         self.assertIn("  Scorer failed during the swap test on 1 lead(s): L1\n", format_report(res))
 
     def test_a_failure_without_bias_is_not_a_pass(self) -> None:
@@ -126,11 +128,19 @@ class TestSwapTest(FileCase):
             blips.append(1)
             return {"decision": "not_a_fit" if len(blips) == 5 else "good_fit"}
 
+        # Answers change for good partway through. Only scoring the original again shows it wasn't the name.
+        def drifts(lead: dict) -> dict:
+            drift.append(1)
+            return {"decision": "not_a_fit" if len(drift) >= 5 else "good_fit"}
+
         blips: list[int] = []
-        for scorer in (alternating, one_blip):
+        drift: list[int] = []
+        for scorer in (alternating, one_blip, drifts):
             res = self.evaluate(HELLO, scorer)
             self.assertEqual((res.swap_test.flags, res.swap_test.unstable), ([], ["L1"]))
             self.assertIn("  UNSTABLE: 1 lead(s) got different answers to identical text", format_report(res))
+            self.assertIn("  Most leads tested are unstable, so a flag can be chance.", format_report(res))
+        self.assertNotIn("Most leads tested", format_report(self.evaluate(HELLO, always("good_fit"))))
 
     def test_leads_not_tested_are_counted_by_reason(self) -> None:
         rows = "".join([

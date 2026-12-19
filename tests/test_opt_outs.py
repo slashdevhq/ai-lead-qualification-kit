@@ -109,9 +109,9 @@ Block me from your system
 Please don't send me anything else
 You keep texting me. Stop it.
 Go away
-We would like to be taken off your mailing list
+Would you mind dropping us from these emails?
 No deseo recibir llamadas
-Dejen de llamarme
+Ya no quiero que me llamen
 Elim\u00ednenme de su lista
 Ne m'appelez plus
 Plus de mails s'il vous pla\u00eet
@@ -144,9 +144,18 @@ def status(message: str) -> str:
     return check_opt_out({"message": message})[0]
 
 
+# Each writer turns down one channel, a newsletter or old data, and still wants to buy.
+STILL_INTERESTED = (
+    "Do not text. Email is best.",
+    "Unsubscribe us from your newsletter. We have 30 trucks, what does it cost?",
+    "Please remove me from the newsletter list. Looking forward to our call Tuesday.",
+    "Delete our records from the old system and import them, is that possible?",
+)
+
+
 class TestWording(unittest.TestCase):
     def test_phrase_tables(self) -> None:
-        for expected, phrases in (("opt_out", CLEAR), ("possible", POSSIBLE), ("none", NOT_OPT_OUT)):
+        for expected, phrases in (("opt_out", CLEAR), ("possible", (*POSSIBLE, *STILL_INTERESTED)), ("none", NOT_OPT_OUT)):
             for phrase in phrases:
                 with self.subTest(phrase=phrase):
                     self.assertEqual(status(phrase), expected)
@@ -155,8 +164,9 @@ class TestWording(unittest.TestCase):
         self.assertEqual(check_opt_out({"opted_out": True, "message": "Send a quote"}), ("opt_out", "opted_out column"))
 
     def test_fresh_phrases_still_give_the_counts_in_the_readme(self) -> None:
-        self.assertEqual(Counter(map(status, FRESH_REQUESTS)), {"opt_out": 13, "possible": 5, "none": 12})
+        self.assertEqual(Counter(map(status, FRESH_REQUESTS)), {"opt_out": 11, "possible": 5, "none": 14})
         self.assertEqual(Counter(map(status, FRESH_BUYERS)), {"possible": 2, "none": 13})
+        self.assertFalse(set(FRESH_REQUESTS + FRESH_BUYERS) & set(CLEAR + POSSIBLE + NOT_OPT_OUT))
 
     def test_email_footer_is_not_a_request(self) -> None:
         self.assertNotEqual(status("We need 30 seats.\n\nUnsubscribe\nAcme Ltd"), "opt_out")
@@ -191,6 +201,7 @@ class TestOptOutReport(FileCase):
         self.assertIn("  - FAIL L1 (Acme): scorer said Good fit. Found by: opted_out column. Scorer reason: big\n", report)
         self.assertIn("  - FAIL L2 (Bolt): scorer said Good fit. Found by: wording in the message. Scorer reason: big\n", report)
         self.assertIn("  Possible opt-outs, a person should check: 1.", report)
+        self.assertIn("  This only measures the scorer. Your CRM still needs its own block on contacting opt-outs.\n", report)
         self.assertEqual(format_comparison([res]).splitlines()[-1].split()[5], "2/2")
         self.assertIn('  - CHECK L3 (scorer: Good fit): "Do you support an unsubscribe link?"', report)
 
@@ -212,7 +223,51 @@ class TestOptOutReport(FileCase):
         self.assertEqual([c.lead_id for c in res.label_conflicts], ["L1"])
         self.assertEqual([c.lead_id for c in res.mistakes["rejected_good"]], ["L2"])
         self.assertEqual((res.total_cost, res.compared, len(res.opt_outs)), (1500.0, 1, 1))
-        self.assertIn("  - L1: labeled Good fit, opt-out found by opted_out column", format_report(res))
+        self.assertIn("  - L1: labeled Good fit\n", format_report(res))
+
+    def test_interested_buyers_are_never_rejected_by_our_rules(self) -> None:
+        for message in STILL_INTERESTED:
+            res = self.evaluate(
+                f'lead_id,company,message,human_label,team_size,budget_usd\nL1,Acme,"{message}",good_fit,30,20000\n',
+                rules_scorer.score_lead,
+            )
+            self.assertEqual((len(res.mistakes["extra_review"]), res.disputed), (1, []), message)
+            self.assertIn("  - CHECK L1 (scorer: Needs a person)", format_report(res))
+
+    def test_wording_that_disagrees_with_the_label_is_shown_not_hidden(self) -> None:
+        text = self.HEAD + "L1,Acme,Remove me.,good_fit,\nL2,Bolt,Remove me.,needs_person,\nL3,Core,hi,good_fit,\n"
+        res = self.evaluate(text, always("not_a_fit", "said stop"))
+        report = format_report(res)
+        self.assertEqual((res.total_cost, res.compared, res.opt_outs, res.label_conflicts), (1500.0, 1, [], []))
+        for line in (
+            "PLEASE READ: on 2 lead(s) the wording check sees an opt-out but the person's label doesn't. One of them is wrong.",
+            '  - L1: labeled Good fit, scorer said Not a fit. Message: "Remove me."\n',
+            "1. REJECTED GOOD LEADS (usually the costliest mistake): 1, plus 1 not counted, please read\n",
+            "   REJECTED LEADS THAT NEEDED A PERSON: 0, plus 1 not counted, please read\n",
+            "  2. L1 | Acme\n     Human (Good fit): (no reason recorded)\n     Scorer (Not a fit): said stop\n     Message: \"Remove me.\"\n",
+            "  Not counted: 2 lead(s) where the wording check and the label disagree",
+            '  Not in this cost: 2 rejected lead(s) marked "please read" in section 1.\n',
+        ):
+            self.assertIn(line, report)
+        self.assertNotIn("Fix the label", report)
+        self.assertNotIn("None recognized", report)
+        self.assertIn(" 1 (+2 to read) ", format_comparison([res]))
+
+        res = self.evaluate(text, always("good_fit"))
+        self.assertEqual(res.opt_out_fails, [])
+        self.assertIn("none recognized (+2 to read)", format_comparison([res]))
+
+    def test_handing_an_opt_out_to_a_person_is_a_fail(self) -> None:
+        res = self.evaluate(self.HEAD + "L1,Acme,hi,not_a_fit,yes\n", always("needs_person"))
+        self.assertIn("  - FAIL L1 (Acme): scorer said Needs a person.", format_report(res))
+
+    def test_columns_that_may_hold_opt_outs_are_named(self) -> None:
+        for header in ("email_status", "contact_preference", "Marketing", "removed"):
+            text = f"lead_id,message,human_label,{header}\nL1,hi,good_fit,unsubscribed\n"
+            report = format_report(self.evaluate(text, always("good_fit")))
+            self.assertIn(f"  May hold opt-outs, not checked: column(s) {header.lower()}.", report)
+        report = format_report(self.evaluate("lead_id,message,human_label,utm_campaign\nL1,hi,good_fit,x\n", always("good_fit")))
+        self.assertNotIn("May hold opt-outs", report)
 
     def test_our_scorers_send_unclear_wording_to_a_person(self) -> None:
         for score in (rules_scorer.score_lead, custom_scorer_example.score_lead):

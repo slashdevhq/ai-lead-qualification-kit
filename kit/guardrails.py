@@ -17,6 +17,7 @@ _VERBING = r"(?:contacting|e-?mailing|calling|texting|messaging|phoning|ringing|
 _MAIL = r"(?:e-?mails?|calls?|texts?|messages?|sms|newsletters?|mailings?|marketing|spam|contact)"
 _MINE = r"(?:(?:all|any|of) )*(?:my|our)"
 _DATA = r"(?:(?:personal|contact|private) )?(?:data|info|information|details|records?|inquiry|enquiry|account)"
+_YOUR = r"(?:your|this|all|any|the(?= (?:\w+ )?(?:mailing|e-?mail|newsletter|contact|call|marketing)))"
 _LIST = r"(?:\w+ ){0,3}(?:lists?|database|records|system|crm|mailings?|newsletters?|e-?mails)"
 
 # After the request itself, only words like these may follow. Anything else may change its meaning.
@@ -38,8 +39,8 @@ _CLEAR = re.compile(
         rf"(?:stop|quit|cease) {_VERBING}(?: (?:these|this|your|any|all|more))*(?: {_MAIL})?(?: now| please| immediately)? *$",
         rf"(?:stop|no|end) (?:more|further|all|the|these|your) (?:\w+ )?{_MAIL}(?: please| thanks| thank you| from you| to {_US})* *$",
         r"(?:remove|take|delete|erase) (?:me|us)(?: please| now| immediately| off)* *$",
-        rf"(?:remove|take|delete|erase) (?:me|us|{_MINE} (?:\w+ ){{0,3}}\w+) (?:from|off|out of) (?:your|the|this|all|any) {_LIST}\b",
-        rf"(?:delete|erase|remove|destroy|wipe) {_MINE} {_DATA}{_END}",
+        rf"(?:remove|take|delete|erase) (?:me|us|{_MINE} (?:\w+ ){{0,3}}\w+) (?:from|off|out of) {_YOUR} {_LIST}\b",
+        rf"(?:delete|erase|remove|destroy|wipe) {_MINE} {_DATA}(?! from (?!your|this|all|any)){_END}",
         rf"(?:unsubscribe|opt(?:[ -]?out)?) {_US}(?: out)?\b",
         r"unsubscribe(?: now| immediately| please)+ *$",
         r"(?:i|we)(?:'d| would)? (?:want|wish|like|need) to (?:unsubscribe|opt[ -]?out)\b(?! of (?!your|the (?:list|e-?mail|newsletter)|all))",
@@ -91,8 +92,16 @@ _MIXED = re.compile("|".join((
     r"\b(?:i'll|i will|we'll|we will) (?:call|e-?mail|contact|text)\b",
     r"(?:^|[.!;,] |\bplease |\bjust |\band |\bbut )(?:call|e-?mail|text|reach|contact|message|ring|write to|llam\w+|appelez|rufen sie) (?:me|us|my|our|a|mich|uns)\b",
     r"\b(?:send|book|schedule|get|want|need|like) (?:\w+ ){0,3}(?:quote|demo|pricing|proposal)\b",
+    r"\b(?:import|migrate|transfer|export|old system)\b",
     r"\b(?:customers?|clients?|users?|subscribers?|recipients?|patients?|tenants?|they|someone)\b",
 )))
+# "Don't text" or "no newsletter" turns down one thing. With any of these, the writer still wants to talk.
+_ONE_CHANNEL = re.compile(r"\b(?:call|text|e-?mail|phon|ring|sms|messag|newsletter|mailing|marketing|unsubscrib)")
+_EVERYTHING = re.compile(r"\b(?:contact\w*|delete|erase|destroy|wipe|data)\b(?! list)")
+_INTERESTED = re.compile(
+    r"\?|\b(?:costs?|price|prices|pricing|quote|demo|trial|how much|interested|looking (?:forward|for)|need|meeting|appointment"
+    r"|our call|talk|speak|(?:is|works|would be) (?:best|better|fine|ok|good|great|easier)|we (?:have|run|manage) \d+)\b"
+)
 _KEEP_GOING = re.compile(rf"\b{_NOT} (?:ever )?(?:stop|quit|cease)\b(?: \w+){{0,3}}")
 
 
@@ -101,6 +110,8 @@ def check_opt_out(lead: dict) -> tuple[str, str]:
 
     "opt_out": the opted_out flag is set, or the message holds a short, clear request.
     "possible": the wording might be a request. A person should check; never reject on it.
+
+    This misses many requests; don't rely on it to block contact.
     """
     if lead.get("opted_out"):
         return "opt_out", "opted_out column"
@@ -113,7 +124,10 @@ def check_opt_out(lead: dict) -> tuple[str, str]:
     if clear:
         # Judge the rest of the message without the request itself.
         rest = " . ".join(_CLEAR.sub(" ", s) for s in sentences)
-        if _MIXED.search(rest):
+        one_channel = all(_ONE_CHANNEL.search(s) and not _EVERYTHING.search(s) for s in clear)
+        questions = [q.strip(" ,\"'*-") for q in re.findall(r"[^.!?;:]+(?=\?)", text)]
+        asks = "?" if any(not _CLEAR.search(q) for q in questions) else ""
+        if _MIXED.search(rest) or (one_channel and _INTERESTED.search(rest + asks)):
             return "possible", "opt-out wording, but the rest of the message is mixed"
         return "opt_out", "wording in the message"
     if _POSSIBLE.search(text):

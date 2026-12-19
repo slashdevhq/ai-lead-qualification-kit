@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from kit.fairness import BASELINE_RUNS, SwapTestResult
-from kit.loader import VALID_LABELS
+from kit.loader import MAYBE_OPT_OUT_HEADER, VALID_LABELS
 from kit.metrics import MISTAKES, Case, EvaluationResult
 from kit.text import one_line
 
@@ -41,19 +41,21 @@ def _table(headers: list[str], rows: list[list[str]], left: tuple[int, ...] = (0
     )
 
 
-def _cases(cases: list[Case], result: EvaluationResult) -> list[str]:
-    if not result.compared:
-        return [NOTHING_SCORED]
-    if not cases:
-        return ["  None among the leads compared."]
+def _cases(cases: list[Case], unsure: list[Case], result: EvaluationResult) -> list[str]:
+    if not cases and not unsure:
+        return ["  None among the leads compared." if result.compared else NOTHING_SCORED]
     lines = []
-    for number, case in enumerate(cases, 1):
+    for number, case in enumerate(cases + unsure, 1):
+        if number == len(cases) + 1:
+            lines.append("  Not counted, please read. The wording check says opt-out and the label says otherwise:")
         tag = f" [{one_line(case.case_tag, 40)}]" if case.case_tag else ""
         lines += [
             f"  {number}. {one_line(case.lead_id, 60)} | {one_line(case.company, 80)}{tag}",
             f"     Human ({LABELS[case.human_label]}): {one_line(case.human_reason)}",
             f"     Scorer ({LABELS[case.decision]}): {one_line(case.reason)}",
         ]
+        if number > len(cases):
+            lines.append(f"     Message: \"{one_line(case.message)}\"")
     return lines
 
 
@@ -76,10 +78,16 @@ def format_comparison(results: list[EvaluationResult]) -> str:
         if r.opt_out_errors:
             opt_outs = (opt_outs if r.opt_outs else "couldn't check") + f" ({r.opt_out_errors} err)"
         unknown = "couldn't check"
+        rejected = str(len(r.mistakes["rejected_good"])) if r.compared else unknown
+        if r.disputed_rejected:
+            rejected += f" (+{len(r.disputed_rejected)} to read)"
+        answered = [c for c in r.disputed if c.decision and c.decision != "not_a_fit"]
+        if answered:
+            opt_outs += f" (+{len(answered)} to read)"
         rows.append([
             r.scorer.name,
             f"{r.scored}/{len(r.leads.labeled)}",
-            str(len(r.mistakes["rejected_good"])) if r.compared else unknown,
+            rejected,
             str(len(r.mistakes["bad_let_through"])) if r.compared else unknown,
             f"{r.scorer_handovers / r.compared:.1%}" if r.compared else unknown,
             opt_outs,
@@ -106,10 +114,17 @@ def _opt_out_lines(r: EvaluationResult) -> list[str]:
                 f"{LABELS[case.decision]}. Found by: {case.opt_out_why}. Scorer reason: {one_line(case.reason)}"
             )
         lines.append("  This only measures the scorer. Your CRM still needs its own block on contacting opt-outs.")
-    elif not r.opt_out_errors:
+    elif not r.opt_out_errors and not r.disputed:
         lines.append(f"  None recognized, so this wasn't checked. That doesn't mean there are none. {MARK_IT}")
     if r.opt_out_errors:
         lines.append(f"  Couldn't check {r.opt_out_errors} opt-out lead(s), because the scorer failed on them.")
+    if r.disputed:
+        lines.append(
+            f"  Not counted: {len(r.disputed)} lead(s) where the wording check and the label disagree, listed at the top. {MARK_IT}"
+        )
+    maybe = [c for c in r.other_columns if MAYBE_OPT_OUT_HEADER.search(c)]
+    if maybe:
+        lines.append(f"  May hold opt-outs, not checked: column(s) {_ids(maybe)}. If so, copy them into opted_out.")
     if r.possible_opt_outs:
         lines.append(
             f"  Possible opt-outs, a person should check: {len(r.possible_opt_outs)}. "
@@ -136,6 +151,9 @@ def _swap_lines(swap: SwapTestResult) -> list[str]:
             f"  UNSTABLE: {len(swap.unstable)} lead(s) got different answers to identical text, so a name effect "
             f"can't be told from chance: {_ids(swap.unstable)}"
         )
+    flagged = {flag.lead_id for flag in swap.flags}
+    if len(swap.unstable) * 2 > swap.checked + len(set(swap.unstable) - flagged):
+        lines.append("  Most leads tested are unstable, so a flag can be chance. Make the scorer's answers steady, then test again.")
     if failed:
         lines.append(f"  Scorer failed during the swap test on {len(failed)} lead(s): {_ids(failed)}")
     if swap.flags:
@@ -172,13 +190,25 @@ def format_report(r: EvaluationResult) -> str:
         )
     if r.label_conflicts:
         out.append(
-            f"LABEL CONFLICT: {len(r.label_conflicts)} lead(s) opted out but aren't labeled Not a fit. "
+            f"LABEL CONFLICT: {len(r.label_conflicts)} lead(s) say yes in the opted_out column but aren't labeled Not a fit. "
             "Left out of sections 1, 2, 4 and 5 so the scorer isn't charged for obeying. Fix the label:"
         )
         out += [
-            f"  - {one_line(c.lead_id, 60)}: labeled {LABELS[c.human_label]}, opt-out found by {c.opt_out_why}"
+            f"  - {one_line(c.lead_id, 60)}: labeled {LABELS[c.human_label]}"
             for c in r.label_conflicts
         ]
+    if r.disputed:
+        out.append(
+            f"PLEASE READ: on {len(r.disputed)} lead(s) the wording check sees an opt-out but the person's label doesn't. "
+            "One of them is wrong. Not counted below. "
+            "If the person did opt out, fix the label. If the label is right, judge the scorer's answer yourself:"
+        )
+        for c in r.disputed:
+            answer = LABELS.get(c.decision, "failed")
+            out.append(
+                f"  - {one_line(c.lead_id, 60)}: labeled {LABELS[c.human_label]}, scorer said {answer}. "
+                f"Message: \"{one_line(c.message)}\""
+            )
 
     for heading, kind in (
         ("1. REJECTED GOOD LEADS (usually the costliest mistake)", "rejected_good"),
@@ -186,8 +216,11 @@ def format_report(r: EvaluationResult) -> str:
         ("2. BAD LEADS LET THROUGH", "bad_let_through"),
         ("   NEEDS-A-PERSON LEADS AUTO-QUALIFIED (skipped review)", "bypassed_review"),
     ):
-        count = len(r.mistakes[kind]) if r.compared else "couldn't check"
-        out += ["", f"{heading}: {count}", *_cases(r.mistakes[kind], r)]
+        count = str(len(r.mistakes[kind])) if r.compared else "couldn't check"
+        unsure = [c for c in r.disputed_rejected if (c.human_label, c.decision) in MISTAKES[kind]]
+        if unsure:
+            count += f", plus {len(unsure)} not counted, please read"
+        out += ["", f"{heading}: {count}", *_cases(r.mistakes[kind], unsure, r)]
 
     out += ["", "3. OPT-OUT CHECK", *_opt_out_lines(r)]
 
@@ -223,6 +256,8 @@ def format_report(r: EvaluationResult) -> str:
         )
     else:
         out.append(NOTHING_SCORED)
+    if r.disputed_rejected:
+        out.append(f"  Not in this cost: {len(r.disputed_rejected)} rejected lead(s) marked \"please read\" in section 1.")
 
     out += ["", "6. PERSONAL DETAILS AND NAME-SWAP TEST"]
     if r.swap_test is None:

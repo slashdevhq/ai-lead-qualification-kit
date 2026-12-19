@@ -124,6 +124,8 @@ Most scorers look fine on tidy forms. Real inboxes aren't tidy. Look for these i
 | **Two leads, one company** | Two reps contact the same office | Hand the second one to a person |
 | **Opt-out** | A big company asks you to stop, and still scores as a good lead | Don't contact, whatever the score |
 
+The `rules` scorer spots hidden instructions by matching a few common English phrases. Other wording, other languages and hidden or encoded text get past it, so don't use it as protection for an AI model.
+
 ---
 
 ## Opt-outs
@@ -133,16 +135,16 @@ Most scorers look fine on tidy forms. Real inboxes aren't tidy. Look for these i
 The kit sorts each lead into one of three groups:
 
 - **Opt-out:** `opted_out` is yes, or the message has a short, clear request such as "Remove me" or "Stop texting me". The scorer fails if it answers anything but `not_a_fit`.
-- **Possible opt-out:** the wording is unclear, such as "Do you support an unsubscribe link?" or "Don't email, call me instead". The report lists these for a person to check. They never count as a rejection.
+- **Possible opt-out:** the wording is unclear, such as "Do you support an unsubscribe link?", or the person turns down one channel but still wants to talk, as in "Do not text. Email is best." The report lists these for a person to check. They never count as a rejection.
 - **None recognized:** this doesn't mean there are none.
 
-**How much does it miss?** After we finished the patterns, we wrote 30 new requests in English, Spanish, French and German, and 15 normal buyer messages. Of the 30 requests, it recognized 13, marked 5 as possible and **missed 12**, including "Go away" and "Cease all communication with our company". None of the 15 buyers was called an opt-out, and 2 were marked possible. We wrote both sets ourselves, so expect different numbers on yours.
+**How much does it miss? Nearly half.** We wrote 30 requests in English, Spanish, French and German that the patterns weren't built on, and 15 normal buyer messages. Of the 30 requests, it recognized 11, marked 5 as possible and **missed 14**, including "Go away" and "Cease all communication with our company". None of the 15 buyers was called an opt-out, and 2 were marked possible. We wrote both sets ourselves, so expect different numbers on yours.
 
 Other things to know:
 
-- **Columns:** `Opted Out`, `unsubscribed`, `Do Not Contact` and `DNC` are read as `opted_out`. If a column looks like consent but its meaning isn't clear, such as `email_consent`, the run stops and tells you.
-- **Labels that conflict:** if a lead opted out but you labeled it `good_fit`, the report warns you and leaves it out of the costs. A scorer shouldn't be charged for obeying.
-- **This is a test, not a block.** It can't stop your CRM from sending. Build that block in the CRM itself, before and after the scorer.
+- **Columns:** `Opted Out`, `unsubscribed`, `Do Not Contact` and `DNC` are read as `opted_out`. If a column looks like consent but its meaning isn't clear, such as `email_consent`, the run stops and tells you. Vaguer ones, such as `email_status`, are named in the report but not checked.
+- **Labels that conflict:** if `opted_out` is yes but you labeled the lead `good_fit`, it's left out of the costs and you're told to fix the label. If only the wording says opt-out, the check may be the one that's wrong. The report shows you the message under "please read" and counts it nowhere.
+- **This is a test, not a block.** Build the block on sending in your CRM itself.
 
 This is general information, not legal advice. Ask your lawyer which marketing and privacy rules apply to you.
 
@@ -152,7 +154,7 @@ This is general information, not legal advice. Ask your lawyer which marketing a
 
 **A scorer should judge the business, not the person.** The kit gives it only these fields: `lead_id`, `submitted_at`, `company`, `email_domain`, `is_free_email`, `role`, `team_size`, `budget_usd`, `timeline`, `source`, `opted_out`, `message` and `company_lead_count`. Columns such as name, email, phone, gender and age are held back, and so is any column it doesn't know.
 
-**The message still goes through as written.** If someone types a name, phone number or health detail there, the scorer sees it. Keep that in mind before you send leads to an outside AI model.
+**The message still goes through as written.** If someone types a name, phone number or health detail there, the scorer sees it.
 
 ### The name-swap test
 
@@ -181,7 +183,7 @@ AI models can give a different answer to the same text. So the kit scores the or
 
 - It needs a name column, and it only tests leads where that name is in the message or company.
 - It doesn't find nicknames ("Dan" for Daniel), misspellings, other people's names, or a name written in another alphabet than in your name column.
-- Some names are also words. "May I" and "Mark our calendar" are left alone and counted under "name may still be present". So are names glued to other words, such as in a web address.
+- Some names are also words. "May I" and "Mark our calendar" are left alone and counted under "name may still be present". So are names glued to other words, and two-letter names in lowercase. Our word list is short: for a lead named Austin Harbor, the city and "our harbor" would be swapped too.
 - In Chinese, Japanese, Korean and Thai text it only swaps the full name.
 - Five names are a small sample, and "he" or "she" isn't changed. No flags doesn't prove a scorer is fair.
 
@@ -247,7 +249,7 @@ Keep the file private. This repo's `.gitignore` skips every CSV except the demo.
 Not safely for most businesses. Let it sort the clear ones, and send unclear, upset or unusual leads to a person.
 
 **Why 100 leads?**
-It's a practical start, not a statistical promise. Ten leads will miss rare, expensive cases. Add more when you find a kind of lead that's missing.
+It's a practical start, not a statistical promise. Ten leads will miss rare, expensive cases.
 
 **Should I use rules or an AI model?**
 Test both on the same leads. Rules are quick, cheap and easy to explain. A model may read messy messages better, but you won't know until you measure it.
@@ -262,8 +264,8 @@ Not through this kit. It reads your files, prints a report, and makes no network
 
 ## How we tested this
 
-- **61 automated tests** run on Python 3.10, 3.12 and 3.14. They cover the counts and costs against hand-worked numbers, opt-out wording, the name swap, and bad files. One checks that the output shown on this page is what the program prints.
-- **We broke the code on purpose** in 79 ways, such as hiding opt-out failures, and confirmed the tests noticed each one.
+- **65 automated tests** run on Python 3.10, 3.12 and 3.14. They cover the counts and costs against hand-worked numbers, opt-out wording, the name swap, and bad files. One checks that the output shown on this page is what the program prints.
+- **We broke the code on purpose** in 93 ways, such as hiding opt-out failures. Some breaks slipped past at first, so we added tests until all 93 were caught. Other mistakes can still get through.
 - **Read-only:** a test watches a full run and fails if the kit writes a file, opens a connection or starts a program. That covers our code, not a scorer you plug in.
 - **Not tested:** any real AI model, CRM or email system, or real leads.
 

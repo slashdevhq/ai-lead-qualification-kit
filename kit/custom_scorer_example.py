@@ -28,6 +28,7 @@ from kit.guardrails import check_opt_out, detect_prompt_injection
 def score_lead(lead: dict) -> dict:
     """Example starter scorer you can replace with your own rules or model call."""
     # Check for opt-outs before calling any model.
+    # This misses many requests; don't rely on it to block contact.
     opt_out, why = check_opt_out(lead)
     if opt_out == "opt_out":
         return {"decision": "not_a_fit", "reason": f"Opt-out ({why})."}

@@ -69,7 +69,8 @@ class EvaluationResult:
     opt_outs: list[Case] = field(default_factory=list)  # recognized and scored
     opt_out_errors: int = 0  # recognized, but the scorer failed
     possible_opt_outs: list[Case] = field(default_factory=list)
-    label_conflicts: list[Case] = field(default_factory=list)  # opted out, but labeled as a lead to contact
+    label_conflicts: list[Case] = field(default_factory=list)  # opted_out is yes, but labeled as a lead to contact
+    disputed: list[Case] = field(default_factory=list)  # only the wording says opt-out, and the label disagrees
     tags: dict[str, Counter] = field(default_factory=dict)
     personal_columns: list[str] = field(default_factory=list)
     other_columns: list[str] = field(default_factory=list)
@@ -80,8 +81,12 @@ class EvaluationResult:
         return [case for case in self.opt_outs if case.decision != "not_a_fit"]
 
     @property
+    def disputed_rejected(self) -> list[Case]:
+        return [case for case in self.disputed if case.decision == "not_a_fit"]
+
+    @property
     def compared(self) -> int:
-        """Leads in the decision table: scored, minus label conflicts."""
+        """Leads in the decision table: scored, minus leads whose opt-out and label don't agree."""
         return sum(sum(row.values()) for row in self.matrix.values())
 
     @property
@@ -130,21 +135,23 @@ def evaluate_scorer(loaded: LoadedLeads, adapter: ScorerAdapter, costs: CostConf
         )
         if opt_out == "possible":
             result.possible_opt_outs.append(case)
-        # Doing what the person asked is right, whatever the label says, so it must not cost the scorer.
+        # If the column says opted out, obeying it is right and must not cost the scorer. If only our
+        # wording check says so, the check may be wrong, so a person has to read the lead.
         conflict = opt_out == "opt_out" and human != "not_a_fit"
+        disputed = conflict and not lead.get("opted_out")
         if conflict:
-            result.label_conflicts.append(case)
+            (result.disputed if disputed else result.label_conflicts).append(case)
 
         tag = result.tags.setdefault(case.case_tag, Counter()) if case.case_tag and not conflict else Counter()
         tag["total"] += 1
         if answer is None:
             tag["errors"] += 1
             result.errors.append(case)
-            result.opt_out_errors += opt_out == "opt_out"
+            result.opt_out_errors += opt_out == "opt_out" and not disputed
             continue
 
         result.scored += 1
-        if opt_out == "opt_out":
+        if opt_out == "opt_out" and not disputed:
             result.opt_outs.append(case)
         if conflict:
             continue
