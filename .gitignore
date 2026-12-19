@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+
+# Real lead exports hold personal contact details. Only the made-up demo CSV may be committed.
+*.csv
+!data/demo_leads.csv
+
+.env*
+.DS_Store
